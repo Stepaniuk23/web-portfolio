@@ -1,4 +1,5 @@
 {
+  "buildCommand": "npm run build",
   "cleanUrls": true,
   "rewrites": [
     {
@@ -20,6 +21,10 @@
     {
       "source": "/uploads/(.*)",
       "destination": "https://wedding-backend-z6m1.onrender.com/uploads/$1"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/"
     }
   ]
 }
