@@ -9,21 +9,28 @@ import {
 import "./CookieBanner.css";
 
 function CookieBanner() {
-  const [visible, setVisible] = useState(() => getConsent() === null);
+  // Сначала баннер скрыт: в готовом HTML его быть не должно, и он не должен
+  // мелькать у тех, кто уже сделал выбор. Выбор проверяем после запуска.
+  const [visible, setVisible] = useState(false);
   const headingRef = useRef(null);
   const t = useT();
 
+  // Move focus only on re-open; on first load avoid stealing focus from the page
+  const reopened = useRef(false);
+
   useEffect(() => {
-    const reopen = () => setVisible(true);
+    if (getConsent() === null) setVisible(true);
+
+    const reopen = () => {
+      reopened.current = true;
+      setVisible(true);
+    };
     window.addEventListener(OPEN_SETTINGS_EVENT, reopen);
     return () => window.removeEventListener(OPEN_SETTINGS_EVENT, reopen);
   }, []);
 
-  // Move focus only on re-open; on first load avoid stealing focus from the page
-  const reopened = useRef(false);
   useEffect(() => {
     if (visible && reopened.current) headingRef.current?.focus();
-    reopened.current = true;
   }, [visible]);
 
   if (!visible) return null;

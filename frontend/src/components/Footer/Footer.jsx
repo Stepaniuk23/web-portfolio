@@ -1,11 +1,14 @@
-import React from "react";
+import React, { useLayoutEffect, useState } from "react";
 import "./Footer.css";
 import { FaInstagram, FaFacebookF, FaPinterestP } from "react-icons/fa6";
 import LangLink from "../../i18n/LangLink";
 import { useT } from "../../i18n/LanguageContext";
 
 function Footer() {
-  const currentYear = new Date().getFullYear();
+  // Год ставим в браузере, а не при сборке: иначе после Нового года готовый
+  // HTML показывал бы старый год и не совпадал с тем, что рисует React.
+  const [currentYear, setCurrentYear] = useState(null);
+  useLayoutEffect(() => setCurrentYear(new Date().getFullYear()), []);
   const t = useT();
 
   return (

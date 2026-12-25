@@ -1,18 +1,28 @@
 /*
  * SEO: после сборки создаёт отдельный HTML-файл для каждой страницы
- * на каждом языке (EN, CS, UK, RU) с правильными:
- *   <html lang>, <title>, description, canonical, hreflang и Open Graph.
+ * на каждом языке (EN, CS, UK, RU):
+ *   - в <head> — <html lang>, <title>, description, canonical, hreflang, Open Graph;
+ *   - в <div id="root"> — полный текст и ссылки страницы (рендер React в Node).
  * И генерирует sitemap.xml со всеми языковыми версиями.
  *
+ * Отдельно создаётся build/app.html — пустая оболочка без текста. Vercel отдаёт
+ * её для приватных галерей и неизвестных адресов (последнее правило vercel.json).
+ *
  * Зачем: соцсети и мессенджеры (Facebook, WhatsApp, Telegram) НЕ запускают
- * JavaScript, а Google сразу видит правильные теги и связи между языками.
+ * JavaScript, а Google сразу видит текст, теги и связи между языками.
+ *
+ * Если какую-то страницу нарисовать не удалось, сборка падает с ошибкой.
  *
  * Запускается автоматически после сборки: "npm run build".
  * Тексты берутся из src/i18n/locales/*.json и src/i18n/content/*.json,
  * новые истории подхватываются сами из src/data/storiesData.js и editorialsData.js.
  */
+process.env.NODE_ENV = "production";
+process.env.BABEL_ENV = "production";
+
 const fs = require("fs");
 const path = require("path");
+const webpack = require("webpack");
 
 const SITE = "https://www.denysstepaniuk.com";
 const ROOT = path.join(__dirname, "..");
@@ -134,7 +144,79 @@ function alternateLinks(route) {
   return links.join("");
 }
 
-function render(template, page, lang) {
+// --- Рендер страниц в Node ---
+// Собираем src/prerender.js тем же webpack-конфигом, что и сам сайт: тогда
+// адреса фото (/static/media/имя.хеш.jpg) совпадают с файлами в build.
+const SERVER_DIR = path.join(ROOT, "node_modules/.cache/prerender");
+
+async function loadRenderPage() {
+  const config = require("react-scripts/config/webpack.config")("production");
+  const { oneOf } = config.module.rules.find((rule) => rule?.oneOf);
+
+  // Стили и сами файлы фото уже лежат в build — здесь нужны только адреса фото
+  config.module.rules = [
+    { oneOf: [{ test: /\.css$/, type: "asset/source" }, ...oneOf] },
+  ];
+  config.module.generator = { asset: { emit: false } };
+
+  Object.assign(config, {
+    target: "node",
+    entry: path.join(ROOT, "src/prerender.js"),
+    output: {
+      ...config.output,
+      path: SERVER_DIR,
+      filename: "server.js",
+      library: { type: "commonjs2" },
+    },
+    devtool: false,
+    cache: false,
+    optimization: { minimize: false },
+    // Из плагинов нужен только тот, что подставляет process.env.REACT_APP_*
+    plugins: config.plugins.filter((p) => p instanceof webpack.DefinePlugin),
+  });
+
+  await new Promise((resolve, reject) => {
+    webpack(config, (error, stats) => {
+      if (error) reject(error);
+      else if (stats.hasErrors()) reject(new Error(stats.toString("errors-only")));
+      else resolve();
+    });
+  });
+
+  return require(path.join(SERVER_DIR, "server.js")).renderPage;
+}
+
+// React 19 ставит <title>, <meta> и <link> в начало результата.
+// В <head> они уже есть (их добавляет render ниже), поэтому из текста убираем.
+const HEAD_TAGS = /^(?:<title>[^<]*<\/title>|<(?:meta|link)\b[^>]*>)+/;
+
+function renderBody(renderPage, page, lang) {
+  const url = localizePath(page.route, lang);
+  const html = renderPage(url);
+  const headTags = html.match(HEAD_TAGS)?.[0] ?? "";
+  const { title } = page.seo(locales[lang], lang);
+
+  // Заодно проверяем, что нарисована именно эта страница, а не «не найдено»
+  const renderedTitle = headTags.match(/<title>([^<]*)<\/title>/)?.[1];
+  if (decode(renderedTitle) !== title) {
+    throw new Error(
+      `${url}: ожидался заголовок "${title}", а React нарисовал "${renderedTitle}"`,
+    );
+  }
+  return html.slice(headTags.length);
+}
+
+const decode = (s) =>
+  String(s)
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#x27;/g, "'")
+    .replace(/&amp;/g, "&");
+
+const EMPTY_ROOT = '<div id="root"></div>';
+
+function render(template, page, lang, body) {
   const { title, description } = page.seo(locales[lang], lang);
   const url = SITE + localizePath(page.route, lang);
   let html = template.replace(/<html lang="[^"]*"/, `<html lang="${lang}"`);
@@ -150,31 +232,39 @@ function render(template, page, lang) {
     "</head>",
     `<link rel="canonical" href="${url}"/>${alternateLinks(page.route)}</head>`,
   );
-  return html;
+  // Функция вместо строки: в тексте могут быть символы "$", особые для replace
+  return html.replace(EMPTY_ROOT, () => `<div id="root">${body}</div>`);
 }
 
 const templatePath = path.join(BUILD, "index.html");
-const template = fs.readFileSync(templatePath, "utf8");
-let count = 0;
 
-for (const lang of LANGUAGES) {
-  for (const page of pages) {
-    // Английская главная = build/index.html. Этот файл Vercel также отдаёт
-    // для 404 и приватных галерей, поэтому canonical в нём НЕ ставим —
-    // его добавит React на самой главной странице.
-    if (lang === DEFAULT_LANG && page.route === "/") {
-      const { description } = page.seo(locales.en, "en");
-      fs.writeFileSync(templatePath, setMeta(template, "name", "description", description));
-      count += 1;
-      continue;
-    }
-    // /cs/weddings/abc -> build/cs/weddings/abc.html (Vercel cleanUrls отдаёт его по адресу /cs/weddings/abc)
-    const localized = localizePath(page.route, lang);
-    const file = path.join(BUILD, `${localized.slice(1)}.html`);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, render(template, page, lang));
-    count += 1;
+async function writePages() {
+  const template = fs.readFileSync(templatePath, "utf8");
+  if (!template.includes(EMPTY_ROOT)) {
+    throw new Error(
+      'В build/index.html нет пустого <div id="root">. Запустите полную сборку: npm run build',
+    );
   }
+  fs.writeFileSync(path.join(BUILD, "app.html"), template);
+
+  const renderPage = await loadRenderPage();
+  let count = 0;
+
+  for (const lang of LANGUAGES) {
+    for (const page of pages) {
+      const body = renderBody(renderPage, page, lang);
+      // /cs/weddings/abc -> build/cs/weddings/abc.html (Vercel cleanUrls отдаёт его по адресу /cs/weddings/abc)
+      const localized = localizePath(page.route, lang);
+      const file =
+        localized === "/"
+          ? templatePath
+          : path.join(BUILD, `${localized.slice(1)}.html`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, render(template, page, lang, body));
+      count += 1;
+    }
+  }
+  return count;
 }
 
 // --- sitemap.xml со всеми языками ---
@@ -196,6 +286,13 @@ fs.writeFileSync(
   `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n${urls.join("\n")}\n</urlset>\n`,
 );
 
-console.log(
-  `SEO: generated ${count} pages in ${LANGUAGES.length} languages and sitemap.xml with ${urls.length} URLs.`,
-);
+writePages()
+  .then((count) => {
+    console.log(
+      `SEO: generated ${count} pages with full text in ${LANGUAGES.length} languages and sitemap.xml with ${urls.length} URLs.`,
+    );
+  })
+  .catch((error) => {
+    console.error("Не удалось создать готовые страницы:", error);
+    process.exit(1);
+  });

@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { BrowserRouter, Routes, Route, useLocation } from "react-router-dom";
 import { HelmetProvider } from "react-helmet-async";
 
@@ -30,8 +30,16 @@ import { takeSavedScroll, targetScrollY } from "./i18n/scrollMemory";
 
 function ScrollToTop() {
   const { pathname, state } = useLocation();
+  const isFirstPage = useRef(true);
 
   useEffect(() => {
+    // Текст виден ещё до запуска JavaScript, и посетитель мог начать читать —
+    // при открытии сайта не возвращаем его наверх, только при переходах.
+    if (isFirstPage.current) {
+      isFirstPage.current = false;
+      return undefined;
+    }
+
     const savedPlace = state?.keepScrollY ? takeSavedScroll() : null;
 
     if (savedPlace === null) {
@@ -112,58 +120,65 @@ function Analytics() {
   return null;
 }
 
+// Весь сайт без роутера: в браузере его оборачивает BrowserRouter (ниже),
+// а при сборке готовых HTML — StaticRouter (src/prerender.js).
+export function AppContent() {
+  return (
+    <LanguageProvider>
+      <ScrollToTop />
+      <Analytics />
+      <Header />
+
+      <Routes>
+        {/*
+          Одинаковый набор страниц для каждого языка:
+          английский — без префикса (/about), остальные — /cs/about, /uk/about, /ru/about
+        */}
+        {LANGUAGES.map((lang) => (
+          <Route
+            key={lang}
+            path={lang === DEFAULT_LANG ? "/" : `/${lang}`}
+          >
+            <Route index element={<Home />} />
+
+            <Route path="about" element={<About />} />
+            <Route path="portfolio" element={<Portfolio />} />
+            <Route path="editorials" element={<Editorials />} />
+
+            <Route path="weddings" element={<Weddings />} />
+            <Route path="editorials/:id" element={<EditorialDetail />} />
+            <Route path="portraits" element={<Portraits />} />
+            <Route path="stories" element={<Stories />} />
+
+            <Route path="contact" element={<Contact />} />
+
+            <Route path="weddings/:id" element={<WeddingDetail />} />
+            <Route
+              path="privacy-policy"
+              element={<Legal type="privacy" />}
+            />
+            <Route path="cookie-policy" element={<Legal type="cookies" />} />
+
+            {/* Все остальные адреса — страница 404 */}
+            <Route path="*" element={<NotFound />} />
+          </Route>
+        ))}
+
+        {/* Приватные галереи клиентов — только на английском */}
+        <Route path="/gallery/:slug" element={<ClientGallery />} />
+      </Routes>
+
+      <Footer />
+      <CookieBanner />
+    </LanguageProvider>
+  );
+}
+
 function App() {
   return (
     <HelmetProvider>
       <BrowserRouter>
-
-        <LanguageProvider>
-          <ScrollToTop />
-          <Analytics />
-          <Header />
-
-          <Routes>
-            {/*
-              Одинаковый набор страниц для каждого языка:
-              английский — без префикса (/about), остальные — /cs/about, /uk/about, /ru/about
-            */}
-            {LANGUAGES.map((lang) => (
-              <Route
-                key={lang}
-                path={lang === DEFAULT_LANG ? "/" : `/${lang}`}
-              >
-                <Route index element={<Home />} />
-
-                <Route path="about" element={<About />} />
-                <Route path="portfolio" element={<Portfolio />} />
-                <Route path="editorials" element={<Editorials />} />
-
-                <Route path="weddings" element={<Weddings />} />
-                <Route path="editorials/:id" element={<EditorialDetail />} />
-                <Route path="portraits" element={<Portraits />} />
-                <Route path="stories" element={<Stories />} />
-
-                <Route path="contact" element={<Contact />} />
-
-                <Route path="weddings/:id" element={<WeddingDetail />} />
-                <Route
-                  path="privacy-policy"
-                  element={<Legal type="privacy" />}
-                />
-                <Route path="cookie-policy" element={<Legal type="cookies" />} />
-
-                {/* Все остальные адреса — страница 404 */}
-                <Route path="*" element={<NotFound />} />
-              </Route>
-            ))}
-
-            {/* Приватные галереи клиентов — только на английском */}
-            <Route path="/gallery/:slug" element={<ClientGallery />} />
-          </Routes>
-
-          <Footer />
-          <CookieBanner />
-        </LanguageProvider>
+        <AppContent />
       </BrowserRouter>
     </HelmetProvider>
   );

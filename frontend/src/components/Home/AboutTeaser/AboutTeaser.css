@@ -1,6 +1,8 @@
 .about-teaser {
   width: 100%;
   margin: var(--space-section) 0;
+  /* Пока useFitTitle не уменьшил длинное слово, оно не должно расширять страницу */
+  overflow-x: clip;
 }
 
 .about-teaser-inner {
